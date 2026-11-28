@@ -1,6 +1,6 @@
 import os, re, json, hmac, time, logging
 from collections import Counter
-from fastapi import FastAPI, Depends, HTTPException, Header, UploadFile, File, Form, Response
+from fastapi import FastAPI, Depends, HTTPException, Header, UploadFile, File, Form, Response, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
@@ -11,7 +11,10 @@ app.add_middleware(CORSMiddleware, allow_origins=os.getenv("CORS_ORIGINS", "http
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$"); PHONE = re.compile(r"^[6-9]\d{9}$")
 OPT = D.load("options.json"); LANGS = D.load("languages.json")
 @app.on_event("startup")
-def startup(): D.init_db(); rag.build()
+def startup():
+    D.init_db(); rag.build()
+    if S.SECRET == "dev-secret-change-me": logging.warning("SECURITY: JWT_SECRET is not set. Set a long random value before real use.")
+    if os.getenv("DEV_SHOW_CODE", "true") == "true": logging.warning("SECURITY: DEV_SHOW_CODE is true, so email codes are shown on screen. Set it to false and configure SMTP for real use.")
 def db():
     c = D.conn()
     try: yield c
@@ -28,11 +31,16 @@ def me(authorization: str = Header(None), c=Depends(db)):
 def admin(u=Depends(me)):
     if u["role"] != "admin": raise HTTPException(403, "err.adminOnly")
     return u
+def ip_of(r): return (r.headers.get("x-forwarded-for", "").split(",")[0].strip() or (r.client.host if r.client else "?"))
+def limit(r, name, n, secs):
+    if S.too_many(f"{name}|{ip_of(r)}", n, secs): raise HTTPException(429, "err.toomany")
+def audit(c, r, action, uid=None, detail=""):
+    c.execute("insert into audit(user_id,action,detail,ip) values(?,?,?,?)", (uid, action, str(detail)[:200], ip_of(r))); c.commit()
 def pw_ok(p): return len(p) >= 8 and re.search(r"[A-Za-z]", p) and re.search(r"\d", p)
-def issue_code(c, email):
-    code = S.new_code()
-    c.execute("insert or replace into email_codes values(?,?,?,0)", (email, S.code_hash(email, code), int(time.time()) + 600)); c.commit()
-    S.send_mail(email, "Your StepFI verification code", f"Your StepFI code is {code}. It expires in 10 minutes.")
+def issue_code(c, email, purpose="verify"):
+    code = S.new_code(); key = email if purpose == "verify" else f"reset:{email}"
+    c.execute("insert or replace into email_codes values(?,?,?,0)", (key, S.code_hash(key, code), int(time.time()) + 600)); c.commit()
+    S.send_mail(email, "Your StepFI verification code" if purpose == "verify" else "Reset your StepFI password", f"Your StepFI code is {code}. It expires in 10 minutes." + ("" if purpose == "verify" else " If you did not ask for this, ignore this email."))
     return code if os.getenv("DEV_SHOW_CODE", "true") == "true" else None
 def upsert_user(c, role, name, email, pw, profile, lang):
     old = D.row(c, "select * from users where email=?", (email,))
@@ -61,8 +69,8 @@ class CustomerReg(BaseModel):
 class AdminReg(BaseModel):
     name: str; email: str; phone: str; password: str; employee_id: str; bank: str; branch: str; job_title: str; invite_code: str; language: str = "en"
 @app.post("/api/auth/register/customer")
-def reg_customer(b: CustomerReg, c=Depends(db)):
-    email = b.email.strip().lower()
+def reg_customer(b: CustomerReg, r: Request, c=Depends(db)):
+    limit(r, "reg", 10, 3600); email = b.email.strip().lower()
     if not b.name.strip(): raise HTTPException(400, "err.required")
     if not EMAIL.match(email): raise HTTPException(400, "err.email")
     if not PHONE.match(b.phone): raise HTTPException(400, "err.phone")
@@ -78,42 +86,62 @@ def reg_customer(b: CustomerReg, c=Depends(db)):
     upsert_user(c, "customer", b.name.strip(), email, b.password, prof, b.language)
     return {"email": email, "dev_code": issue_code(c, email)}
 @app.post("/api/auth/register/admin")
-def reg_admin(b: AdminReg, c=Depends(db)):
-    email = b.email.strip().lower(); invite = os.getenv("ADMIN_INVITE_CODE", "")
+def reg_admin(b: AdminReg, r: Request, c=Depends(db)):
+    limit(r, "reg", 10, 3600); email = b.email.strip().lower(); invite = os.getenv("ADMIN_INVITE_CODE", "")
     if not all(x.strip() for x in (b.name, b.employee_id, b.bank, b.branch, b.job_title)): raise HTTPException(400, "err.required")
     if not EMAIL.match(email): raise HTTPException(400, "err.email")
     if not PHONE.match(b.phone): raise HTTPException(400, "err.phone")
     if not pw_ok(b.password): raise HTTPException(400, "err.password")
-    if not invite or not hmac.compare_digest(invite, b.invite_code.strip()): raise HTTPException(403, "err.invite")
+    if not invite or not hmac.compare_digest(invite, b.invite_code.strip()): audit(c, r, "admin_invite_failed", None, email); raise HTTPException(403, "err.invite")
     prof = {"phone": b.phone, "employee_id": b.employee_id.strip(), "bank": b.bank.strip(), "branch": b.branch.strip(), "job_title": b.job_title.strip()}
     upsert_user(c, "admin", b.name.strip(), email, b.password, prof, b.language)
     return {"email": email, "dev_code": issue_code(c, email)}
 class Verify(BaseModel): email: str; code: str
 @app.post("/api/auth/verify")
-def verify(b: Verify, c=Depends(db)):
-    email = b.email.strip().lower(); r = D.row(c, "select * from email_codes where email=?", (email,)); u = D.row(c, "select * from users where email=?", (email,))
+def verify(b: Verify, rq: Request, c=Depends(db)):
+    limit(rq, "verify", 15, 600); email = b.email.strip().lower(); r = D.row(c, "select * from email_codes where email=?", (email,)); u = D.row(c, "select * from users where email=?", (email,))
     if not r or not u or r["expires"] < time.time() or r["attempts"] >= 5: raise HTTPException(400, "err.code")
     if not hmac.compare_digest(r["code_hash"], S.code_hash(email, b.code.strip())):
         c.execute("update email_codes set attempts=attempts+1 where email=?", (email,)); c.commit(); raise HTTPException(400, "err.code")
     status = "active" if u["role"] == "customer" else "pending_approval"
     c.execute("update users set email_verified=1,status=? where id=?", (status, u["id"])); c.execute("delete from email_codes where email=?", (email,)); c.commit()
-    u["status"] = status
+    u["status"] = status; audit(c, rq, "email_verified", u["id"])
     return {"status": status, "token": S.make_token(u["id"], u["role"]) if status == "active" else None, "user": pub(u)}
 class Email(BaseModel): email: str
 @app.post("/api/auth/resend")
-def resend(b: Email, c=Depends(db)):
-    email = b.email.strip().lower(); u = D.row(c, "select * from users where email=?", (email,))
+def resend(b: Email, r: Request, c=Depends(db)):
+    limit(r, "resend", 5, 600); email = b.email.strip().lower(); u = D.row(c, "select * from users where email=?", (email,))
     if not u or u["email_verified"]: raise HTTPException(400, "err.code")
     return {"dev_code": issue_code(c, email)}
 class Login(BaseModel): email: str; password: str
 @app.post("/api/auth/login")
-def login(b: Login, c=Depends(db)):
-    u = D.row(c, "select * from users where email=?", (b.email.strip().lower(),))
-    if not u or not S.check_pw(b.password, u["password_hash"]): raise HTTPException(401, "err.badlogin")
+def login(b: Login, r: Request, c=Depends(db)):
+    email = b.email.strip().lower(); limit(r, "login", 30, 600)
+    if S.too_many("login-email|" + email, 8, 600): audit(c, r, "login_blocked", None, email); raise HTTPException(429, "err.toomany")
+    u = D.row(c, "select * from users where email=?", (email,))
+    if not u or not S.check_pw(b.password, u["password_hash"]): audit(c, r, "login_failed", u["id"] if u else None, email); raise HTTPException(401, "err.badlogin")
     if not u["email_verified"]: raise HTTPException(403, "err.unverified")
     if u["status"] == "pending_approval": raise HTTPException(403, "err.pending")
     if u["status"] == "rejected": raise HTTPException(403, "err.rejected")
-    return {"token": S.make_token(u["id"], u["role"]), "user": pub(u)}
+    audit(c, r, "login", u["id"]); return {"token": S.make_token(u["id"], u["role"]), "user": pub(u)}
+class Reset(BaseModel): email: str; code: str; password: str
+@app.post("/api/auth/forgot")
+def forgot(b: Email, r: Request, c=Depends(db)):
+    email = b.email.strip().lower(); limit(r, "forgot", 10, 3600)
+    if S.too_many("forgot-email|" + email, 3, 900): raise HTTPException(429, "err.toomany")
+    u = D.row(c, "select * from users where email=?", (email,)); dev = None
+    if u and u["email_verified"] and u["status"] == "active": dev = issue_code(c, email, "reset"); audit(c, r, "password_reset_requested", u["id"])
+    return {"ok": True, "dev_code": dev}   # same answer whether or not the email exists
+@app.post("/api/auth/reset")
+def reset(b: Reset, r: Request, c=Depends(db)):
+    email = b.email.strip().lower(); key = f"reset:{email}"; limit(r, "reset", 15, 600)
+    rec = D.row(c, "select * from email_codes where email=?", (key,)); u = D.row(c, "select * from users where email=?", (email,))
+    if not rec or not u or rec["expires"] < time.time() or rec["attempts"] >= 5: raise HTTPException(400, "err.code")
+    if not hmac.compare_digest(rec["code_hash"], S.code_hash(key, b.code.strip())):
+        c.execute("update email_codes set attempts=attempts+1 where email=?", (key,)); c.commit(); raise HTTPException(400, "err.code")
+    if not pw_ok(b.password): raise HTTPException(400, "err.password")
+    c.execute("update users set password_hash=? where id=?", (S.hash_pw(b.password), u["id"])); c.execute("delete from email_codes where email=?", (key,)); c.commit()
+    audit(c, r, "password_reset_done", u["id"]); return {"ok": True}
 @app.get("/api/auth/me")
 def whoami(u=Depends(me)): return pub(u)
 # ---------- customer data ----------
@@ -200,18 +228,19 @@ def forms_analyze(image: UploadFile = File(...), lang: str = Form("en"), u=Depen
     return {"draft_id": did, "title": title, "fields": [{"id": f["id"], "label": f["label"], "label_local": local[i], "type": f["type"], "cells": f["cells"], "section": f["section"], "hint": f["hint"]} for i, f in enumerate(fields)]}
 class FillBody(BaseModel): values: dict[str, str | bool] = {}; dx: int = 0; dy: int = 0; preview: bool = True
 @app.post("/api/forms/{did}/fill")
-def forms_fill(did: int, b: FillBody, u=Depends(me), c=Depends(db)):
+def forms_fill(did: int, b: FillBody, r: Request, u=Depends(me), c=Depends(db)):
     d = D.row(c, "select * from form_drafts where id=? and user_id=?", (did, u["id"]))
     if not d: raise HTTPException(404, "Not found")
     o = formfill.ops(json.loads(d["fields"]), b.values, max(-60, min(60, b.dx)), max(-60, min(60, b.dy)))
     if b.preview: return {"image": "data:image/jpeg;base64," + formfill.preview_b64(d["image"], o)}
     pdf = formfill.pdf_bytes(d["image"], o, d["title"])
-    c.execute("insert into forms(user_id,chat_id,form_type,data,pdf) values(?,?,?,?,?)", (u["id"], None, "photo_form", json.dumps(sorted(b.values)), pdf)); c.commit()
+    c.execute("insert into forms(user_id,chat_id,form_type,data,pdf) values(?,?,?,?,?)", (u["id"], None, "photo_form", json.dumps(sorted(b.values)), pdf)); c.commit(); audit(c, r, "form_pdf_created", u["id"])
     return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": 'attachment; filename="filled_form.pdf"'})
 @app.get("/api/forms/{fid}/pdf")
-def form_pdf(fid: int, u=Depends(me), c=Depends(db)):
+def form_pdf(fid: int, rq: Request, u=Depends(me), c=Depends(db)):
     r = D.row(c, "select pdf,form_type from forms where id=? and user_id=?", (fid, u["id"]))
     if not r: raise HTTPException(404, "Not found")
+    audit(c, rq, "form_pdf_downloaded", u["id"], fid)
     return Response(r["pdf"], media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{r["form_type"]}.pdf"'})
 # ---------- admin ----------
 @app.get("/api/admin/stats")
@@ -227,11 +256,16 @@ def stats(a=Depends(admin), c=Depends(db)):
 def pending(a=Depends(admin), c=Depends(db)): return [{"id": r["id"], "name": r["name"], "email": r["email"], "profile": json.loads(r["profile"])} for r in D.rows(c, "select * from users where status='pending_approval'")]
 class Decision(BaseModel): approve: bool
 @app.post("/api/admin/pending/{uid}")
-def decide(uid: int, b: Decision, a=Depends(admin), c=Depends(db)):
+def decide(uid: int, b: Decision, r: Request, a=Depends(admin), c=Depends(db)):
+    audit(c, r, "staff_approved" if b.approve else "staff_rejected", a["id"], f"user {uid}")
     c.execute("update users set status=? where id=? and status='pending_approval'", ("active" if b.approve else "rejected", uid)); c.commit(); return {"ok": True}
+@app.get("/api/admin/audit")
+def audit_log(a=Depends(admin), c=Depends(db)):
+    return D.rows(c, "select a.id,a.ts,a.action,a.detail,a.ip,u.name who from audit a left join users u on u.id=a.user_id order by a.id desc limit 150")
 def pdf_response(data, name): return Response(data, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 @app.get("/api/admin/reports/customers.pdf")
-def report_customers(a=Depends(admin), c=Depends(db)):
+def report_customers(r: Request, a=Depends(admin), c=Depends(db)):
+    audit(c, r, "report_customers", a["id"])
     us = [(r, json.loads(r["profile"])) for r in D.rows(c, "select * from users where role='customer' and status='active' order by id")]
     cnt = lambda f: sorted(Counter(f(r, p) or "none" for r, p in us).items(), key=lambda x: -x[1])
     mask_e = lambda e: e[:2] + "***@" + e.split("@")[-1]; mask_p = lambda p: "xxxxxx" + str(p)[-4:] if p else ""
@@ -241,7 +275,8 @@ def report_customers(a=Depends(admin), c=Depends(db)):
     sec += [("h", "Customer list"), ("t", [["Name", "Age", "Type", "Account", "Area", "Lang", "Email", "Phone"]] + [[r["name"], p.get("age", ""), p.get("user_type", ""), p.get("account_type", ""), p.get("area", ""), r["language"], mask_e(r["email"]), mask_p(p.get("phone"))] for r, p in us])]
     return pdf_response(pdfgen.report_pdf("Customer summary", sec), "customer_summary.pdf")
 @app.get("/api/admin/reports/feedback.pdf")
-def report_feedback(a=Depends(admin), c=Depends(db)):
+def report_feedback(r: Request, a=Depends(admin), c=Depends(db)):
+    audit(c, r, "report_feedback", a["id"])
     s = stats(a, c); sec = [("h", "Overview"), ("t", [["Measure", "Value"], ["Conversations", s["chats"]], ["Questions asked", s["questions"]], ["Rated answers", s["rated"]], ["Liked", s["likes"]], ["Disliked", s["dislikes"]], ["Satisfaction", f"{s['satisfaction']}%" if s["satisfaction"] is not None else "No ratings yet"], ["Forms generated", s["forms"]]])]
     if not s["rated"]: sec.append(("p", "No feedback has been collected yet. This report fills in as customers rate assistant answers."))
     sec += [("h", "Topics"), ("t", [["Topic", "Answers"]] + [[t["name"], t["n"]] for t in s["topics"]] or [["None", 0]]), ("h", "Reasons for dislikes"), ("t", [["Reason", "Count"]] + ([[t["name"], t["n"]] for t in s["reasons"]] or [["None", 0]]))]

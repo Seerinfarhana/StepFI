@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { Link, useNavigate, useLocation, Navigate } from "react-router-dom";
 import { UserCircle, ShieldCheck, CheckCircle } from "@phosphor-icons/react";
 import { useT } from "../i18n"; import { useAuth } from "../auth"; import { api } from "../api"; import { useData } from "../hooks";
-import { Logo, LanguageMenu, Field, Chips, ErrorNote, Skeleton } from "../ui";
+import { Logo, LanguageMenu, Field, Chips, ErrorNote, Skeleton, PasswordInput } from "../ui";
 function Shell({ title, children, wide }) {
   return <><header className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4"><Logo /><LanguageMenu /></header>
     <main id="main" className={"mx-auto flex flex-col gap-6 px-4 py-8 " + (wide ? "max-w-2xl" : "max-w-md")}><h1 className="heading-4">{title}</h1>{children}</main></>;
@@ -20,14 +20,31 @@ export function LanguagePage() {
     <button type="button" className="btn btn-primary button-md" onClick={() => { localStorage.setItem("lang", lang); nav("/"); }}>{t("lang.cont")}</button></main>;
 }
 export function Login() {
-  const { t } = useT(), { signIn } = useAuth(), nav = useNavigate(), [f, setF] = useState({ email: "", password: "" }), [err, setErr] = useState(null), [busy, setBusy] = useState(false);
+  const { t } = useT(), { signIn } = useAuth(), nav = useNavigate(), loc = useLocation(), [f, setF] = useState({ email: "", password: "" }), [err, setErr] = useState(null), [busy, setBusy] = useState(false);
   const submit = async e => { e.preventDefault(); if (!f.email.trim() || !f.password) return setErr("err.required"); setBusy(true); setErr(null);
     try { const r = await api.post("/auth/login", f); signIn(r.token, r.user); nav(r.user.role === "admin" ? "/admin" : "/app/home"); } catch (x) { setErr(x); } setBusy(false); };
   return <Shell title={t("login.title")}><form onSubmit={submit} className="card flex flex-col gap-4" noValidate>
     <Field label={t("login.email")}><input className="input" type="email" autoComplete="email" value={f.email} onChange={e => setF({ ...f, email: e.target.value })} /></Field>
-    <Field label={t("login.password")}><input className="input" type="password" autoComplete="current-password" value={f.password} onChange={e => setF({ ...f, password: e.target.value })} /></Field>
-    <ErrorNote error={err} /><button className="btn btn-primary button-md" disabled={busy}>{t("login.btn")}</button></form>
+    <Field label={t("login.password")}><PasswordInput autoComplete="current-password" value={f.password} onChange={e => setF({ ...f, password: e.target.value })} /></Field>
+    {loc.state?.done && <p className="flex items-center gap-2 body-5 text-brand"><CheckCircle size={20} weight="fill" aria-hidden="true" />{t("forgot.done")}</p>}<ErrorNote error={err} /><button className="btn btn-primary button-md" disabled={busy}>{t("login.btn")}</button><Link to="/forgot" className="body-4 text-brand">{t("login.forgot")}</Link></form>
     <p className="body-6 text-mute">{t("login.new")} <Link to="/register" className="body-4 text-brand">{t("login.create")}</Link></p></Shell>;
+}
+export function Forgot() {
+  const { t } = useT(), nav = useNavigate(), [step, setStep] = useState(1), [email, setEmail] = useState(""), [code, setCode] = useState(""), [pw, setPw] = useState(""), [dev, setDev] = useState(null), [err, setErr] = useState(null), [busy, setBusy] = useState(false);
+  const send = async e => { e.preventDefault(); setErr(null); if (!emailOk(email.trim())) return setErr("err.email"); setBusy(true);
+    try { const r = await api.post("/auth/forgot", { email }); setDev(r.dev_code); setStep(2); } catch (x) { setErr(x); } setBusy(false); };
+  const reset = async e => { e.preventDefault(); setErr(null); if (!pwOk(pw)) return setErr("err.password"); setBusy(true);
+    try { await api.post("/auth/reset", { email, code, password: pw }); nav("/login", { state: { done: true } }); } catch (x) { setErr(x); } setBusy(false); };
+  return <Shell title={t("forgot.title")}>{step === 1
+    ? <form onSubmit={send} className="card flex flex-col gap-4" noValidate><p className="body-6 text-mute">{t("forgot.sub")}</p>
+        <Field label={t("login.email")}><input className="input" type="email" autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} /></Field>
+        <ErrorNote error={err} /><button className="btn btn-primary button-md" disabled={busy}>{t("forgot.send")}</button></form>
+    : <form onSubmit={reset} className="card flex flex-col gap-4" noValidate><p className="body-6 text-mute">{t("forgot.sent")}</p>
+        <Field label={t("verify.code")}><input className="input" inputMode="numeric" maxLength={6} autoComplete="one-time-code" value={code} onChange={e => setCode(e.target.value.replace(/\D/g, ""))} /></Field>
+        <Field label={t("forgot.newpw")}><PasswordInput autoComplete="new-password" value={pw} onChange={e => setPw(e.target.value)} /></Field><p className="caption-2 text-mute">{t("reg.pwhint")}</p>
+        {dev && <p className="tag caption-1">{t("verify.dev")} {dev}</p>}<ErrorNote error={err} />
+        <button className="btn btn-primary button-md" disabled={busy || code.length !== 6}>{t("forgot.btn")}</button></form>}
+    <Link to="/login" className="body-4 text-brand">{t("verify.login")}</Link></Shell>;
 }
 export function ChooseRole() {
   const { t } = useT();
@@ -53,8 +70,8 @@ export function RegisterCustomer() {
       <Field label={t("reg.age")}><input className="input" type="number" min="18" value={f.age} onChange={e => set("age", e.target.value)} /></Field>
       <Field label={t("reg.email")}><input className="input" type="email" autoComplete="email" value={f.email} onChange={e => set("email", e.target.value)} /></Field>
       <Field label={t("reg.phone")}><input className="input" inputMode="numeric" maxLength={10} value={f.phone} onChange={e => set("phone", e.target.value.replace(/\D/g, ""))} /></Field>
-      <Field label={t("reg.password")}><input className="input" type="password" autoComplete="new-password" value={f.password} onChange={e => set("password", e.target.value)} /></Field>
-      <Field label={t("reg.confirm")}><input className="input" type="password" autoComplete="new-password" value={f.confirm} onChange={e => set("confirm", e.target.value)} /></Field></div>
+      <Field label={t("reg.password")}><PasswordInput autoComplete="new-password" value={f.password} onChange={e => set("password", e.target.value)} /></Field>
+      <Field label={t("reg.confirm")}><PasswordInput autoComplete="new-password" value={f.confirm} onChange={e => set("confirm", e.target.value)} /></Field></div>
     <p className="caption-2 text-mute">{t("reg.pwhint")}</p>
     <p className="caption-1 text-mute">{t("reg.iam")}</p><Chips label={t("reg.iam")} value={f.user_type} onChange={v => set("user_type", v)} options={o.user_types} prefix="ut." />
     <p className="caption-1 text-mute">{t("reg.account")}</p><Chips label={t("reg.account")} value={f.account_type} onChange={v => set("account_type", v)} options={o.account_types} prefix="acct." />
@@ -74,7 +91,7 @@ export function RegisterAdmin() {
     try { const r = await api.post("/auth/register/admin", { ...body, language: lang }); nav("/verify", { state: { email: r.email, dev_code: r.dev_code, role: "admin" } }); } catch (x) { setErr(x); } setBusy(false); };
   const fields = [["name", "reg.name"], ["email", "reg.email", "email"], ["phone", "reg.phone"], ["employee_id", "reg.employee"], ["bank", "reg.bank"], ["branch", "reg.branch"], ["job_title", "reg.jobtitle"], ["invite_code", "reg.invite"], ["password", "reg.password", "password"], ["confirm", "reg.confirm", "password"]];
   return <Shell title={t("reg.atitle")} wide><p className="card flex gap-3 body-6 text-mute"><ShieldCheck size={24} className="shrink-0 text-brand" aria-hidden="true" />{t("reg.note")}</p>
-    <form onSubmit={submit} className="card flex flex-col gap-4" noValidate><div className="grid gap-4 md:grid-cols-2">{fields.map(([k, l, type]) => <Field key={k} label={t(l)}><input className="input" type={type || "text"} value={f[k]} onChange={e => setF({ ...f, [k]: e.target.value })} /></Field>)}</div>
+    <form onSubmit={submit} className="card flex flex-col gap-4" noValidate><div className="grid gap-4 md:grid-cols-2">{fields.map(([k, l, type]) => <Field key={k} label={t(l)}>{type === "password" ? <PasswordInput autoComplete="new-password" value={f[k]} onChange={e => setF({ ...f, [k]: e.target.value })} /> : <input className="input" type={type || "text"} value={f[k]} onChange={e => setF({ ...f, [k]: e.target.value })} />}</Field>)}</div>
       <p className="caption-2 text-mute">{t("reg.pwhint")}</p><ErrorNote error={err} /><button className="btn btn-primary button-md" disabled={busy}>{t("reg.btn")}</button></form></Shell>;
 }
 export function Verify() {

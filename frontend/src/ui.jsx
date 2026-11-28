@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Bank, Globe, MagnifyingGlass, CheckCircle, WarningCircle } from "@phosphor-icons/react";
+import { Bank, Globe, MagnifyingGlass, CheckCircle, WarningCircle, Eye, EyeSlash } from "@phosphor-icons/react";
 import { useT } from "./i18n";
 export function useReveal() {
   const ref = useRef();
@@ -17,6 +17,11 @@ export function Logo({ to = "/" }) { const { t } = useT(); return <Link to={to} 
 export function Skeleton({ className = "h-4 w-full" }) { return <div className={"animate-pulse rounded-lg bg-mint " + className} aria-hidden="true" />; }
 export function ErrorNote({ error }) { const { t } = useT(); return error ? <p role="alert" className="flex items-center gap-2 body-5 text-danger"><WarningCircle size={20} aria-hidden="true" />{t(error.detail || error)}</p> : null; }
 export function Field({ label, error, children }) { return <label className="flex flex-col gap-1"><span className="caption-1 text-mute">{label}</span>{children}</label>; }
+export function PasswordInput({ value, onChange, autoComplete, ...p }) {
+  const { t } = useT(), [show, setShow] = useState(false);
+  return <div className="relative"><input className="input pe-11" type={show ? "text" : "password"} autoComplete={autoComplete} value={value} onChange={onChange} {...p} />
+    <button type="button" className="absolute end-2 top-1/2 -translate-y-1/2 rounded-lg p-2 text-mute hover:text-brand" aria-label={t(show ? "pw.hide" : "pw.show")} aria-pressed={show} onClick={() => setShow(!show)}>{show ? <EyeSlash size={20} aria-hidden="true" /> : <Eye size={20} aria-hidden="true" />}</button></div>;
+}
 export function Chips({ value, onChange, options, prefix, label }) {
   const { t } = useT();
   return <div role="group" aria-label={label} className="flex flex-wrap gap-2">{options.map(o => <button type="button" key={o} aria-pressed={value === o} onClick={() => onChange(o)} className="chip caption-1">{t(prefix + o)}</button>)}</div>;

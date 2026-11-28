@@ -311,5 +311,22 @@
  "form.failed": "Could not read this form. Use a flat, well lit, straight photo and try again.",
  "form.reading": "Reading your form",
  "form.note": "Check every detail before you sign. The bank may need the signed original.",
- "err.noai": "The AI model is not set up on this server."
+ "err.noai": "The AI model is not set up on this server.",
+ "login.forgot": "Forgot password?",
+ "forgot.title": "Reset your password",
+ "forgot.sub": "Enter your email. We will send a 6-digit code.",
+ "forgot.send": "Send code",
+ "forgot.sent": "If this email has an account, a code has been sent.",
+ "forgot.newpw": "New password",
+ "forgot.btn": "Set new password",
+ "forgot.done": "Your password was changed. Please sign in.",
+ "pw.show": "Show password",
+ "pw.hide": "Hide password",
+ "err.toomany": "Too many attempts. Please wait a few minutes and try again.",
+ "nav.audit": "Audit log",
+ "adm.audit": "Recent security events",
+ "adm.when": "When",
+ "adm.action": "Event",
+ "adm.who": "User",
+ "adm.ip": "IP address"
 }

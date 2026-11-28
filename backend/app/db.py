@@ -21,6 +21,7 @@ create table if not exists messages(id integer primary key autoincrement, chat_i
 create table if not exists feedback(id integer primary key autoincrement, message_id integer unique, user_id integer, rating text, reason text, created_at text default (datetime('now')));
 create table if not exists forms(id integer primary key autoincrement, user_id integer, chat_id integer, form_type text, data text, pdf blob, created_at text default (datetime('now')));
 create table if not exists form_drafts(id integer primary key autoincrement, user_id integer, mime text, image blob, title text, fields text, created_at text default (datetime('now')));
+create table if not exists audit(id integer primary key autoincrement, ts text default (datetime('now')), user_id integer, action text, detail text, ip text);
 create table if not exists translations(k text primary key, text text);
 """
 def loan_matches(l, p):

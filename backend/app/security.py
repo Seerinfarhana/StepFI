@@ -10,6 +10,11 @@ def make_token(uid, role): return jwt.encode({"sub": str(uid), "role": role, "ex
 def read_token(t): return jwt.decode(t, SECRET, algorithms=["HS256"])
 def new_code(): return f"{secrets.randbelow(10**6):06d}"
 def code_hash(email, code): return hashlib.sha256(f"{SECRET}|{email}|{code}".encode()).hexdigest()
+_hits = {}
+def too_many(key, limit, window):   # simple in-memory rate limit: True when more than `limit` calls in `window` seconds
+    now = time.time(); q = [t for t in _hits.get(key, []) if now - t < window]
+    if len(q) >= limit: _hits[key] = q; return True
+    q.append(now); _hits[key] = q; return False
 def send_mail(to, subject, body):
     host = os.getenv("SMTP_HOST")
     if not host:
