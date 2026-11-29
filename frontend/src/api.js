@@ -11,6 +11,7 @@ async function req(path, opt = {}) {
 export const api = {
   get: p => req(p),
   post: (p, b) => req(p, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) }),
+  del: p => req(p, { method: "DELETE" }),
   form: (p, fd) => req(p, { method: "POST", body: fd }),
   blob: p => req(p, { blob: true }),
   postBlob: (p, b) => req(p, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b), blob: true }),

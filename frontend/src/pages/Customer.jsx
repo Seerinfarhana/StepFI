@@ -2,11 +2,11 @@ import { useState } from "react";
 import { NavLink, Outlet, Link, useNavigate } from "react-router-dom";
 import { SignOut, ChatCircleDots, ArrowRight } from "@phosphor-icons/react";
 import { useT } from "../i18n"; import { useAuth } from "../auth"; import { useData, inr } from "../hooks";
-import { Logo, LanguageMenu, Reveal, Skeleton, ErrorNote } from "../ui";
+import { Logo, LanguageMenu, Reveal, Skeleton, ErrorNote } from "../ui"; import LenderCheck from "./Lender";
 export function CustomerLayout() {
   const { t } = useT(), { signOut } = useAuth(), nav = useNavigate();
   return <><header className="border-b border-line bg-card"><nav aria-label="Main" className="mx-auto flex max-w-6xl flex-wrap items-center gap-4 px-4 py-3"><Logo to="/app/home" />
-    <ul className="flex flex-wrap items-center gap-1">{["home", "loans", "assistant", "services"].map(p => <li key={p}><NavLink to={"/app/" + p} className={({ isActive }) => "btn button-sm " + (isActive ? "bg-mint text-brand" : "text-mute hover:bg-page")}>{t("nav." + p)}</NavLink></li>)}</ul>
+    <ul className="flex flex-wrap items-center gap-1">{["home", "loans", "goals", "assistant", "services"].map(p => <li key={p}><NavLink to={"/app/" + p} className={({ isActive }) => "btn button-sm " + (isActive ? "bg-mint text-brand" : "text-mute hover:bg-page")}>{t("nav." + p)}</NavLink></li>)}</ul>
     <div className="ms-auto flex items-center gap-2"><LanguageMenu /><button type="button" className="btn btn-ghost button-sm" onClick={() => { signOut(); nav("/"); }}><SignOut size={20} aria-hidden="true" />{t("nav.logout")}</button></div></nav></header>
     <main id="main" className="mx-auto max-w-6xl px-4 py-8"><Outlet /></main></>;
 }
@@ -27,14 +27,20 @@ export function Home() {
         {ch.data?.length ? <ul className="flex flex-col gap-2">{ch.data.map(c => <li key={c.id}><Link to={`/app/assistant?chat=${c.id}`} className="flex items-center justify-between gap-2 body-6 hover:text-brand"><span className="truncate">{c.title}</span><ArrowRight size={16} aria-hidden="true" /></Link></li>)}</ul> : !ch.loading && <p className="body-6 text-mute">{t("home.empty")}</p>}</Reveal></div></div>;
 }
 function List({ items }) { return <ul className="list-disc ps-6 body-6">{items.map((x, i) => <li key={i}>{x}</li>)}</ul>; }
+const Steps = ({ k, n }) => { const { t } = useT(); return <ol className="list-decimal ps-6 body-6">{Array.from({ length: n }, (_, i) => <li key={i}>{t(`loans.${k}.s${i + 1}`)}</li>)}</ol>; };
 export function Loans() {
   const { t, lang } = useT(), nav = useNavigate(), [tab, setTab] = useState("match"), [seg, setSeg] = useState("all"), [sel, setSel] = useState(null);
-  const opts = useData("/options").data, list = useData(`/loans?lang=${lang}${tab === "match" ? "&recommended=true" : ""}`), d = useData(sel ? `/loans/${sel}?lang=${lang}` : null);
-  const items = (list.data || []).filter(l => seg === "all" || l.segment === seg);
+  const opts = useData("/options").data, online = tab === "online", list = useData(online ? null : `/loans?lang=${lang}${tab === "match" ? "&recommended=true" : ""}`), d = useData(sel && !online ? `/loans/${sel}?lang=${lang}` : null);
+  const items = (list.data || []).filter(l => seg === "all" || l.segment === seg), pick = k => { setTab(k); setSeg("all"); setSel(null); };
   return <div className="flex flex-col gap-6"><div><h1 className="heading-4">{t("loans.title")}</h1><p className="body-6 mt-2 text-mute">{t("loans.note")}</p></div>
-    <div className="flex flex-wrap gap-2" role="group"><button className="chip caption-1" aria-pressed={tab === "match"} onClick={() => { setTab("match"); setSeg("all"); }}>{t("loans.match")}</button><button className="chip caption-1" aria-pressed={tab === "all"} onClick={() => setTab("all")}>{t("loans.all")}</button>
-      {tab === "all" && opts?.segments.map(s => <button key={s} className="chip caption-1" aria-pressed={seg === s} onClick={() => setSeg(seg === s ? "all" : s)}>{t("seg." + s)}</button>)}</div>
-    <ErrorNote error={list.error} />
+    <div className="flex flex-wrap gap-2" role="tablist" aria-label={t("loans.title")}>{[["match", "loans.match"], ["branch", "loans.tab.branch"], ["online", "loans.tab.online"]].map(([k, l]) => <button key={k} role="tab" id={"tab-" + k} aria-selected={tab === k} aria-controls="loans-panel" className="chip caption-1" aria-pressed={tab === k} onClick={() => pick(k)}>{t(l)}</button>)}</div>
+    {tab === "branch" && <div className="flex flex-wrap gap-2" role="group">{opts?.segments.map(s => <button key={s} className="chip caption-1" aria-pressed={seg === s} onClick={() => setSeg(seg === s ? "all" : s)}>{t("seg." + s)}</button>)}</div>}
+    <div id="loans-panel" role="tabpanel" aria-labelledby={"tab-" + tab} className="flex flex-col gap-6">
+    {online ? <><section className="card flex flex-col gap-3"><h2 className="heading-6">{t("loans.online.title")}</h2><p className="body-6 text-mute">{t("loans.online.intro")}</p><Steps k="online" n={6} />
+        <h3 className="title-3">{t("loans.online.know")}</h3><List items={[1, 2, 3, 4, 5].map(i => t("loans.online.k" + i))} /></section><LenderCheck /></>
+    : <><ErrorNote error={list.error} />
+    {tab === "branch" && !sel && <section className="card flex flex-col gap-3"><h2 className="heading-6">{t("loans.branch.title")}</h2><p className="body-6 text-mute">{t("loans.branch.intro")}</p><Steps k="branch" n={9} />
+      <button className="btn btn-ghost button-md self-start" onClick={() => nav("/app/assistant")}>{t("loans.branch.assist")}</button></section>}
     <div className="grid gap-6 md:grid-cols-2"><div className="flex flex-col gap-3">
       {list.loading && !list.data && [1, 2, 3].map(i => <Skeleton key={i} className="h-24 w-full" />)}
       {!list.loading && !items.length && <p className="card body-6 text-mute">{t("loans.none")}</p>}
@@ -42,8 +48,8 @@ export function Loans() {
       {sel && <aside className="card flex flex-col gap-3 self-start" aria-live="polite">{d.loading && !d.data ? <Skeleton className="h-48 w-full" /> : d.data && <>
         <h2 className="heading-6">{d.data.name}</h2><p className="body-6 text-mute">{d.data.summary}</p>
         <h3 className="title-3">{t("loans.elig")}</h3><List items={d.data.eligibility} /><h3 className="title-3">{t("loans.terms")}</h3><List items={d.data.terms} />
-        <h3 className="title-3">{t("loans.docs")}</h3><List items={d.data.documents} /><h3 className="title-3">{t("loans.apply")}</h3><ol className="list-decimal ps-6 body-6">{d.data.how_to_apply.map((x, i) => <li key={i}>{x}</li>)}</ol>
-        <p className="caption-2 text-mute">{d.data.note}</p><button className="btn btn-primary button-md" onClick={() => nav("/app/assistant", { state: { q: d.data.name } })}>{t("loans.ask")}</button></>}<ErrorNote error={d.error} /></aside>}</div></div>;
+        <h3 className="title-3">{t("loans.docs")}</h3><List items={d.data.documents} />{tab === "branch" ? <><h3 className="title-3">{t("loans.branch.title")}</h3><Steps k="branch" n={9} /></> : <><h3 className="title-3">{t("loans.apply")}</h3><ol className="list-decimal ps-6 body-6">{d.data.how_to_apply.map((x, i) => <li key={i}>{x}</li>)}</ol></>}
+        <p className="caption-2 text-mute">{d.data.note}</p><button className="btn btn-primary button-md" onClick={() => nav("/app/assistant", { state: { q: d.data.name } })}>{t("loans.ask")}</button></>}<ErrorNote error={d.error} /></aside>}</div></>}</div></div>;
 }
 export function Services() {
   const { t, lang } = useT(), nav = useNavigate(), [cat, setCat] = useState("accounts"), [sel, setSel] = useState(null);

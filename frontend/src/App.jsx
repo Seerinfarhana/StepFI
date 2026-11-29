@@ -1,7 +1,7 @@
 import { Routes, Route, Navigate } from "react-router-dom";
 import { useT } from "./i18n"; import { useAuth } from "./auth"; import { Skeleton } from "./ui";
 import Landing from "./pages/Landing"; import { LanguagePage, Login, ChooseRole, RegisterCustomer, RegisterAdmin, Verify, Forgot } from "./pages/Auth";
-import { CustomerLayout, Home, Loans, Services } from "./pages/Customer"; import Assistant from "./pages/Assistant"; import Admin from "./pages/Admin"; import { NotFound, Legal } from "./pages/Misc";
+import { CustomerLayout, Home, Loans, Services } from "./pages/Customer"; import Assistant from "./pages/Assistant"; import Goals from "./pages/Goals"; import Admin from "./pages/Admin"; import { NotFound, Legal } from "./pages/Misc";
 const First = ({ children }) => localStorage.getItem("lang") ? children : <Navigate to="/language" replace />;
 function Guard({ role, children }) {
   const { user, ready } = useAuth(); if (!ready) return <div className="mx-auto max-w-md p-8"><Skeleton className="h-24 w-full" /></div>;
@@ -15,7 +15,7 @@ export default function App() {
     <Routes>
       <Route path="/" element={<First><Landing /></First>} /><Route path="/language" element={<LanguagePage />} /><Route path="/login" element={<Login />} /><Route path="/forgot" element={<Forgot />} />
       <Route path="/register" element={<ChooseRole />} /><Route path="/register/customer" element={<RegisterCustomer />} /><Route path="/register/admin" element={<RegisterAdmin />} /><Route path="/verify" element={<Verify />} />
-      <Route path="/app" element={<Guard role="customer"><CustomerLayout /></Guard>}><Route index element={<Navigate to="home" replace />} /><Route path="home" element={<Home />} /><Route path="loans" element={<Loans />} /><Route path="assistant" element={<Assistant />} /><Route path="services" element={<Services />} /></Route>
+      <Route path="/app" element={<Guard role="customer"><CustomerLayout /></Guard>}><Route index element={<Navigate to="home" replace />} /><Route path="home" element={<Home />} /><Route path="loans" element={<Loans />} /><Route path="goals" element={<Goals />} /><Route path="assistant" element={<Assistant />} /><Route path="services" element={<Services />} /></Route>
       <Route path="/admin" element={<Guard role="admin"><Admin /></Guard>} />
       <Route path="/privacy" element={<Legal kind="p" />} /><Route path="/terms" element={<Legal kind="t" />} /><Route path="*" element={<NotFound />} />
     </Routes></>;
