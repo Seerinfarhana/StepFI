@@ -1,3 +1,4 @@
+import logging
 import os, time, secrets, hashlib, smtplib
 from email.message import EmailMessage
 import bcrypt, jwt
@@ -15,12 +16,17 @@ def too_many(key, limit, window):   # simple in-memory rate limit: True when mor
     now = time.time(); q = [t for t in _hits.get(key, []) if now - t < window]
     if len(q) >= limit: _hits[key] = q; return True
     q.append(now); _hits[key] = q; return False
-def send_mail(to, subject, body):
+def smtp_on(): return bool(os.getenv("SMTP_HOST"))
+def send_mail(to, subject, body):   # True = sent, False = SMTP not set (printed to console), None = SMTP failed
     host = os.getenv("SMTP_HOST")
-    if not host:
-        print(f"[DEV EMAIL] to={to} subject={subject}\n{body}"); return
-    m = EmailMessage(); m["From"] = os.getenv("SMTP_FROM", "no-reply@stepfi.example.com"); m["To"] = to; m["Subject"] = subject; m.set_content(body)
-    with smtplib.SMTP(host, int(os.getenv("SMTP_PORT", "587"))) as s:
-        s.starttls()
-        if os.getenv("SMTP_USER"): s.login(os.getenv("SMTP_USER"), os.getenv("SMTP_PASS", ""))
-        s.send_message(m)
+    if not host: print(f"[DEV EMAIL] to={to} subject={subject}\n{body}"); return False
+    m = EmailMessage(); m["From"] = os.getenv("SMTP_FROM") or os.getenv("SMTP_USER") or "no-reply@stepfi.example.com"; m["To"] = to; m["Subject"] = subject; m.set_content(body)
+    port = int(os.getenv("SMTP_PORT", "587"))
+    try:
+        with (smtplib.SMTP_SSL(host, port, timeout=20) if port == 465 else smtplib.SMTP(host, port, timeout=20)) as s:
+            if port != 465: s.starttls()
+            if os.getenv("SMTP_USER"): s.login(os.getenv("SMTP_USER"), os.getenv("SMTP_PASS", ""))
+            s.send_message(m)
+        return True
+    except Exception as e:
+        logging.error("SMTP send failed: %s", e); return None

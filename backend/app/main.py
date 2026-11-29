@@ -14,7 +14,7 @@ OPT = D.load("options.json"); LANGS = D.load("languages.json")
 def startup():
     D.init_db(); rag.build()
     if S.SECRET == "dev-secret-change-me": logging.warning("SECURITY: JWT_SECRET is not set. Set a long random value before real use.")
-    if os.getenv("DEV_SHOW_CODE", "true") == "true": logging.warning("SECURITY: DEV_SHOW_CODE is true, so email codes are shown on screen. Set it to false and configure SMTP for real use.")
+    if not S.smtp_on() and os.getenv("DEV_SHOW_CODE", "true") == "true": logging.warning("EMAIL: SMTP_HOST is empty and DEV_SHOW_CODE is true, so codes are shown on screen. Set SMTP_* in .env to send real emails.")
 def db():
     c = D.conn()
     try: yield c
@@ -40,8 +40,9 @@ def pw_ok(p): return len(p) >= 8 and re.search(r"[A-Za-z]", p) and re.search(r"\
 def issue_code(c, email, purpose="verify"):
     code = S.new_code(); key = email if purpose == "verify" else f"reset:{email}"
     c.execute("insert or replace into email_codes values(?,?,?,0)", (key, S.code_hash(key, code), int(time.time()) + 600)); c.commit()
-    S.send_mail(email, "Your StepFI verification code" if purpose == "verify" else "Reset your StepFI password", f"Your StepFI code is {code}. It expires in 10 minutes." + ("" if purpose == "verify" else " If you did not ask for this, ignore this email."))
-    return code if os.getenv("DEV_SHOW_CODE", "true") == "true" else None
+    sent = S.send_mail(email, "Your StepFI verification code" if purpose == "verify" else "Reset your StepFI password", f"Your StepFI code is {code}. It expires in 10 minutes." + ("" if purpose == "verify" else " If you did not ask for this, ignore this email."))
+    if sent is None: raise HTTPException(503, "err.mailfail")
+    return code if (not S.smtp_on() and os.getenv("DEV_SHOW_CODE", "true") == "true") else None   # the code is shown on screen only when no email server is set
 def upsert_user(c, role, name, email, pw, profile, lang):
     old = D.row(c, "select * from users where email=?", (email,))
     if old and old["email_verified"]: raise HTTPException(409, "err.exists")
@@ -262,6 +263,61 @@ def decide(uid: int, b: Decision, r: Request, a=Depends(admin), c=Depends(db)):
 @app.get("/api/admin/audit")
 def audit_log(a=Depends(admin), c=Depends(db)):
     return D.rows(c, "select a.id,a.ts,a.action,a.detail,a.ip,u.name who from audit a left join users u on u.id=a.user_id order by a.id desc limit 150")
+# ---------- savings goals ----------
+import datetime as dt, math
+class GoalIn(BaseModel): title: str; target_inr: int; deadline: str
+class SaveIn(BaseModel): amount_inr: int; note: str = ""
+def goal_view(g, es):
+    saved = sum(e["amount_inr"] for e in es); target = g["target_inr"]; today = dt.date.today(); dl = dt.date.fromisoformat(g["deadline"]); cr = dt.date.fromisoformat(g["created"])
+    days = (dl - today).days; months = math.ceil(days / 30.4375) if days > 0 else 0; remaining = max(0, target - saved)
+    total = max(1, (dl - cr).days); expected = target * min(1, max(0, (today - cr).days) / total)
+    status = "done" if saved >= target else "overdue" if days < 0 else "on_track" if saved >= expected else "behind"
+    return {"id": g["id"], "title": g["title"], "target_inr": target, "deadline": g["deadline"], "created": g["created"], "saved_inr": saved, "remaining_inr": remaining,
+            "pct": min(100, int(saved * 100 / target)), "months_left": months, "monthly_needed_inr": 0 if status == "done" else math.ceil(remaining / months) if months else remaining,
+            "status": status, "entries": [{"id": e["id"], "amount_inr": e["amount_inr"], "note": e["note"], "ts": e["ts"][:10]} for e in es[:30]]}
+def own_goal(c, u, gid):
+    g = D.row(c, "select * from goals where id=? and user_id=?", (gid, u["id"]))
+    if not g: raise HTTPException(404, "Not found")
+    return g
+@app.get("/api/goals")
+def goals(u=Depends(me), c=Depends(db)):
+    return [goal_view(g, D.rows(c, "select * from goal_entries where goal_id=? order by id desc", (g["id"],))) for g in D.rows(c, "select * from goals where user_id=? order by id desc", (u["id"],))]
+@app.post("/api/goals")
+def goal_create(b: GoalIn, u=Depends(me), c=Depends(db)):
+    title = b.title.strip()
+    if not 1 <= len(title) <= 60 or not 100 <= b.target_inr <= 100000000: raise HTTPException(400, "err.goal")
+    try: dl = dt.date.fromisoformat(b.deadline)
+    except ValueError: raise HTTPException(400, "err.goal")
+    if not dt.date.today() < dl <= dt.date.today() + dt.timedelta(days=3660): raise HTTPException(400, "err.goaldate")
+    if c.execute("select count(*) from goals where user_id=?", (u["id"],)).fetchone()[0] >= 20: raise HTTPException(400, "err.goalmax")
+    cur = c.execute("insert into goals(user_id,title,target_inr,deadline) values(?,?,?,?)", (u["id"], title, b.target_inr, b.deadline)); c.commit()
+    g = D.row(c, "select * from goals where id=?", (cur.lastrowid,)); return goal_view(g, [])
+@app.post("/api/goals/{gid}/add")
+def goal_add(gid: int, b: SaveIn, u=Depends(me), c=Depends(db)):
+    g = own_goal(c, u, gid)
+    if not 1 <= b.amount_inr <= 100000000: raise HTTPException(400, "err.amount")
+    c.execute("insert into goal_entries(goal_id,amount_inr,note) values(?,?,?)", (gid, b.amount_inr, b.note.strip()[:80])); c.commit()
+    return goal_view(g, D.rows(c, "select * from goal_entries where goal_id=? order by id desc", (gid,)))
+@app.delete("/api/goals/{gid}/entries/{eid}")
+def goal_entry_del(gid: int, eid: int, u=Depends(me), c=Depends(db)):
+    g = own_goal(c, u, gid); c.execute("delete from goal_entries where id=? and goal_id=?", (eid, gid)); c.commit()
+    return goal_view(g, D.rows(c, "select * from goal_entries where goal_id=? order by id desc", (gid,)))
+@app.delete("/api/goals/{gid}")
+def goal_delete(gid: int, u=Depends(me), c=Depends(db)):
+    own_goal(c, u, gid); c.execute("delete from goal_entries where goal_id=?", (gid,)); c.execute("delete from goals where id=?", (gid,)); c.commit(); return {"ok": True}
+# ---------- lender check (rule based, from RBI Digital Lending Directions 2025) ----------
+GOOD = ("regulated", "listed", "kfs", "fees", "grievance", "direct")   # answering "no" is a warning sign
+BAD = ("advance", "permissions", "pressure")                            # answering "yes" is a warning sign
+CRITICAL = ("regulated", "listed", "advance", "permissions")
+class LenderIn(BaseModel): lender: str = ""; answers: dict
+@app.post("/api/lender/check")
+def lender_check(b: LenderIn, r: Request, u=Depends(me), c=Depends(db)):
+    a = {k: v for k, v in b.answers.items() if k in GOOD + BAD and v in ("yes", "no", "unsure")}
+    if len(a) != len(GOOD + BAD): raise HTTPException(400, "err.lender")
+    flags = [k for k in GOOD if a[k] == "no"] + [k for k in BAD if a[k] == "yes"]; unsure = [k for k in a if a[k] == "unsure"]
+    level = "warn" if any(k in CRITICAL for k in flags) else "verify" if flags or unsure else "ok"
+    audit(c, r, "lender_check", u["id"], f"{b.lender.strip()[:60]} -> {level}")
+    return {"level": level, "flags": flags, "unsure": unsure}
 def pdf_response(data, name): return Response(data, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{name}"'})
 @app.get("/api/admin/reports/customers.pdf")
 def report_customers(r: Request, a=Depends(admin), c=Depends(db)):
