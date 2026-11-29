@@ -12,8 +12,21 @@ export default function Assistant() {
   const { t, lang } = useT(), loc = useLocation(), [sp, setSp] = useSearchParams(), opts = useData("/options").data;
   const [msgs, setMsgs] = useState([]), [chatId, setChatId] = useState(null), [text, setText] = useState(""), [img, setImg] = useState(null), [busy, setBusy] = useState(false), [err, setErr] = useState(null);
   const [listening, setListening] = useState(false), [auto, setAuto] = useState(localStorage.getItem("autoRead") === "1");
-  const end = useRef(), file = useRef(), started = useRef(false), rec = useRef();
-  useEffect(() => { const id = sp.get("chat"); if (id) api.get(`/chats/${id}/messages`).then(r => { setChatId(+id); setMsgs(r.map(m => ({ ...m, rated: m.rating }))); }).catch(setErr); return () => { stopSpeaking(); rec.current && rec.current.stop(); }; }, []);
+  const end = useRef(), file = useRef(), started = useRef(false), rec = useRef(), urls = useRef(new Set()), chatParam = sp.get("chat"), prevChat = useRef(chatParam);
+  const revokeAll = () => { urls.current.forEach(u => URL.revokeObjectURL(u)); urls.current.clear(); };
+  const revokeOne = u => { if (u) { URL.revokeObjectURL(u); urls.current.delete(u); } };
+  useEffect(() => () => { stopSpeaking(); rec.current && rec.current.stop(); revokeAll(); }, []);
+  useEffect(() => {
+    if (chatParam) {
+      let dead = false;
+      revokeAll(); setImg(null);
+      api.get(`/chats/${chatParam}/messages`).then(r => { if (!dead) { setChatId(+chatParam); setMsgs(r.map(m => ({ ...m, rated: m.rating }))); setErr(null); } }).catch(e => !dead && setErr(e));
+      prevChat.current = chatParam;
+      return () => { dead = true; };
+    }
+    if (prevChat.current) { revokeAll(); setChatId(null); setMsgs([]); setImg(null); setErr(null); }
+    prevChat.current = null;
+  }, [chatParam]);
   useEffect(() => { if (loc.state?.q && !started.current) { started.current = true; send(loc.state.q); } }, []);
   useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [msgs, busy]);
   const say = m => { const r = speak(m.text, lang); if (r === "novoice" || r === "unsupported") setErr({ detail: "chat.noVoice" }); };
@@ -22,11 +35,11 @@ export default function Assistant() {
     setErr(null); setBusy(true); const sent = img; setImg(null); setText("");
     setMsgs(m => [...m, { id: "u" + Date.now(), role: "user", text: q || t("chat.photo"), preview: sent?.url }]);
     try {
-      if (sent) {   // a photo is a form: read it, let the customer fill it, then write on the original
+      if (sent && !q) {   // photo-only sends to form analyzer for interactive field overlay
         const fd = new FormData(); fd.append("lang", lang); fd.append("image", sent.blob, "form.jpg");
         const d = await api.form("/forms/analyze", fd); setMsgs(m => [...m, { id: "f" + d.draft_id, role: "assistant", kind: "form", draft: d, text: t("form.ready") }]);
       } else {
-        const fd = new FormData(); fd.append("message", q); fd.append("lang", lang); if (chatId) fd.append("chat_id", chatId);
+        const fd = new FormData(); fd.append("message", q); fd.append("lang", lang); if (chatId) fd.append("chat_id", chatId); if (sent) fd.append("image", sent.blob, "form.jpg");
         const r = await api.form("/chat", fd); setChatId(r.chat_id); setMsgs(m => [...m, { id: r.message_id, role: "assistant", text: r.text, form_id: r.form_id }]);
         if (auto) speak(r.text, lang);
       }
@@ -37,14 +50,14 @@ export default function Assistant() {
     if (!sttSupported()) return setErr({ detail: "chat.noMic" });
     if (listening) { rec.current && rec.current.stop(); return; }
     stopSpeaking(); setErr(null); setListening(true);
-    rec.current = listen(lang, { onResult: (txt, fin) => { setText(txt); if (fin) setTimeout(() => send(txt), 300); }, onEnd: () => setListening(false), onError: () => { setListening(false); setErr({ detail: "chat.micError" }); } });
+    rec.current = listen(lang, { onResult: txt => setText(txt), onEnd: () => setListening(false), onError: () => { setListening(false); setErr({ detail: "chat.micError" }); } });
   }
   async function rate(m, rating, reason) {
     try { await api.post("/feedback", { message_id: m.id, rating, reason: reason || null }); setMsgs(ms => ms.map(x => x.id === m.id ? { ...x, rated: rating, reason: reason || (rating === "like" ? null : x.reason) } : x)); } catch (e) { setErr(e); }
   }
   async function download(m) { try { saveBlob(await api.blob(`/forms/${m.form_id}/pdf`), "StepFI_form.pdf"); } catch (e) { setErr(e); } }
-  async function pick(e) { const f = e.target.files?.[0]; e.target.value = ""; if (!f) return; try { const blob = await shrink(f); setImg({ blob, url: URL.createObjectURL(blob) }); } catch { setErr({ detail: "err.image" }); } }
-  const reset = () => { setMsgs([]); setChatId(null); setImg(null); setErr(null); setSp({}); stopSpeaking(); };
+  async function pick(e) { const f = e.target.files?.[0]; e.target.value = ""; if (!f) return; try { const blob = await shrink(f), url = URL.createObjectURL(blob); urls.current.add(url); setImg(prev => { revokeOne(prev?.url); return { blob, url }; }); } catch { setErr({ detail: "err.image" }); } }
+  const reset = () => { revokeAll(); setMsgs([]); setChatId(null); setImg(null); setErr(null); setSp({}); stopSpeaking(); };
   const toggleAuto = () => { const v = !auto; setAuto(v); localStorage.setItem("autoRead", v ? "1" : "0"); if (!v) stopSpeaking(); };
   return <div className="mx-auto flex max-w-3xl flex-col gap-4">
     <div className="flex flex-wrap items-center justify-between gap-2"><h1 className="heading-4">{t("chat.title")}</h1>
@@ -65,7 +78,7 @@ export default function Assistant() {
             {m.rated === "dislike" && opts && <div><p className="caption-4 mb-1 text-mute">{t("chat.reason")}</p><Chips label={t("chat.reason")} value={m.reason} onChange={r => rate(m, "dislike", r)} options={opts.reasons} prefix="reason." /></div>}</div>)}
       {busy && <div className="flex max-w-[60%] flex-col gap-2" role="status"><span className="sr-only">{t(img ? "form.reading" : "chat.thinking")}</span><Skeleton className="h-4 w-64" /><Skeleton className="h-4 w-40" /></div>}
       <ErrorNote error={err} /><div ref={end} /></div>
-    {img && <div className="flex items-center gap-3"><img src={img.url} alt={t("chat.photo")} className="h-16 rounded-lg border border-line" /><button type="button" className="btn btn-ghost button-sm" onClick={() => setImg(null)}><X size={16} aria-hidden="true" />{t("chat.remove")}</button></div>}
+    {img && <div className="flex items-center gap-3"><img src={img.url} alt={t("chat.photo")} className="h-16 rounded-lg border border-line" /><button type="button" className="btn btn-ghost button-sm" onClick={() => { revokeOne(img.url); setImg(null); }}><X size={16} aria-hidden="true" />{t("chat.remove")}</button></div>}
     <form className="flex items-center gap-2" onSubmit={e => { e.preventDefault(); send(); }}>
       <button type="button" className="btn btn-ghost" aria-label={t("chat.camera")} title={t("chat.camera")} onClick={() => file.current.click()}><Camera size={24} aria-hidden="true" /></button>
       <input ref={file} type="file" accept="image/*" capture="environment" className="hidden" onChange={pick} />

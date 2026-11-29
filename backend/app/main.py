@@ -13,7 +13,10 @@ OPT = D.load("options.json"); LANGS = D.load("languages.json")
 @app.on_event("startup")
 def startup():
     D.init_db(); rag.build()
-    if S.SECRET == "dev-secret-change-me": logging.warning("SECURITY: JWT_SECRET is not set. Set a long random value before real use.")
+    if S.SECRET == "dev-secret-change-me":
+        msg = "SECURITY WARNING: JWT_SECRET is using the default dev value. Set a long random JWT_SECRET before real use."
+        logging.warning("=" * 20 + " " + msg + " " + "=" * 20)
+        print(f"[SECURITY WARNING] {msg}")
     if not S.smtp_on() and os.getenv("DEV_SHOW_CODE", "true") == "true": logging.warning("EMAIL: SMTP_HOST is empty and DEV_SHOW_CODE is true, so codes are shown on screen. Set SMTP_* in .env to send real emails.")
 def db():
     c = D.conn()
@@ -31,7 +34,9 @@ def me(authorization: str = Header(None), c=Depends(db)):
 def admin(u=Depends(me)):
     if u["role"] != "admin": raise HTTPException(403, "err.adminOnly")
     return u
-def ip_of(r): return (r.headers.get("x-forwarded-for", "").split(",")[0].strip() or (r.client.host if r.client else "?"))
+def ip_of(r):
+    xff = [x.strip() for x in r.headers.get("x-forwarded-for", "").split(",") if x.strip()]
+    return xff[-1] if xff else (r.client.host if r.client else "?")
 def limit(r, name, n, secs):
     if S.too_many(f"{name}|{ip_of(r)}", n, secs): raise HTTPException(429, "err.toomany")
 def audit(c, r, action, uid=None, detail=""):
@@ -258,8 +263,10 @@ def pending(a=Depends(admin), c=Depends(db)): return [{"id": r["id"], "name": r[
 class Decision(BaseModel): approve: bool
 @app.post("/api/admin/pending/{uid}")
 def decide(uid: int, b: Decision, r: Request, a=Depends(admin), c=Depends(db)):
+    if not D.row(c, "select 1 from users where id=? and status='pending_approval'", (uid,)): raise HTTPException(404, "Not found")
+    c.execute("update users set status=? where id=? and status='pending_approval'", ("active" if b.approve else "rejected", uid)); c.commit()
     audit(c, r, "staff_approved" if b.approve else "staff_rejected", a["id"], f"user {uid}")
-    c.execute("update users set status=? where id=? and status='pending_approval'", ("active" if b.approve else "rejected", uid)); c.commit(); return {"ok": True}
+    return {"ok": True}
 @app.get("/api/admin/audit")
 def audit_log(a=Depends(admin), c=Depends(db)):
     return D.rows(c, "select a.id,a.ts,a.action,a.detail,a.ip,u.name who from audit a left join users u on u.id=a.user_id order by a.id desc limit 150")

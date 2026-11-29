@@ -3,7 +3,8 @@ from pathlib import Path
 from .security import hash_pw
 BASE = Path(__file__).resolve().parent.parent; DATA = BASE / "data"; DB = Path(os.getenv("DB_PATH", str(BASE / "stepfi.db")))   # set DB_PATH to a persistent volume when hosting
 def conn():
-    c = sqlite3.connect(DB, timeout=30, check_same_thread=False); c.row_factory = sqlite3.Row; return c
+    c = sqlite3.connect(DB, timeout=30, check_same_thread=False); c.row_factory = sqlite3.Row
+    c.execute("PRAGMA busy_timeout=30000"); c.execute("PRAGMA journal_mode=WAL"); return c
 def rows(c, sql, a=()): return [dict(r) for r in c.execute(sql, a).fetchall()]
 def row(c, sql, a=()):
     r = c.execute(sql, a).fetchone(); return dict(r) if r else None

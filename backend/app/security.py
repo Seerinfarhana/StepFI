@@ -13,9 +13,11 @@ def new_code(): return f"{secrets.randbelow(10**6):06d}"
 def code_hash(email, code): return hashlib.sha256(f"{SECRET}|{email}|{code}".encode()).hexdigest()
 _hits = {}
 def too_many(key, limit, window):   # simple in-memory rate limit: True when more than `limit` calls in `window` seconds
-    now = time.time(); q = [t for t in _hits.get(key, []) if now - t < window]
-    if len(q) >= limit: _hits[key] = q; return True
-    q.append(now); _hits[key] = q; return False
+    now = time.time()
+    for k in [k for k, (_, exp) in _hits.items() if exp <= now]: del _hits[k]
+    q = [t for t in _hits.get(key, ([], 0))[0] if now - t < window]
+    if len(q) >= limit: _hits[key] = (q, now + window); return True
+    q.append(now); _hits[key] = (q, now + window); return False
 def smtp_on(): return bool(os.getenv("SMTP_HOST"))
 def send_mail(to, subject, body):   # True = sent, False = SMTP not set (printed to console), None = SMTP failed
     host = os.getenv("SMTP_HOST")
